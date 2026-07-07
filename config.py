@@ -58,5 +58,19 @@ PROMPT_VARIANTS: dict[str, dict] = {
     # targeting v1's observed failure buckets (3 category misses, 4 urgency ±1).
     "v2": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None,
                guidance="sharpened"),
+    # E2: contrast-pair ablation — does removing the annotated 016<->029 pair degrade
+    # soft-rule behavior? (016/029 become scored here; compares use the intersection.)
+    "e2-no-contrast": dict(
+        exemplar_ids=tuple(t for t in EXEMPLAR_IDS if t not in ("t_train_016", "t_train_029")),
+        soft_bias="strict", model=MODEL_ID, effort=None, guidance="sharpened"),
+    # E3: defer-bias strength — moderate soft-rule wording vs strict.
+    "e3-moderate-bias": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="moderate",
+                             model=MODEL_ID, effort=None, guidance="sharpened"),
+    # E4: cheap-classify probe — sonnet on the classify call only (drafts stay pinned).
+    "e4-sonnet-classify": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict",
+                               model=JUDGE_MODEL_ID, effort=None, guidance="sharpened"),
+    # E5: effort probe — classify at effort low vs the high default.
+    "e5-effort-low": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID,
+                          effort="low", guidance="sharpened"),
 }
 ACTIVE_VARIANT = "v1"
