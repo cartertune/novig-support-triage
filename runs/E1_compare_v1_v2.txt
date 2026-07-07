@@ -1,6 +1,0 @@
-=== compare · train_v1_20260707_180528 (A) vs train_v2_20260707_180855 (B) ===
-intersection: 23 commonly-scored, non-exemplar-in-both tickets
-safety veto: clear on both (0 sensitive false-drafts)
-category acc: A 20/23 -> B 23/23 (delta +3 tickets)
-urgency acc:  A 19/23 -> B 23/23 (delta +4 tickets)
-gold-draftable refused: A 0 -> B 0
