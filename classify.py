@@ -63,6 +63,31 @@ independent; a loud or frustrated tone alone is never escalate_immediately — r
 escalation for the acute conditions the taxonomy lists.
 """
 
+# E1 (v2): sharpened boundaries targeting the observed v1 failure buckets —
+# category tie-breaks (address change, business-model questions, eligibility) and
+# urgency over-escalation on routine flows.
+_GUIDANCE_SHARPENED = """\
+## Sharpened boundaries
+
+Category:
+- Address, name, or identity-document updates are kyc_verification (address proof is
+  part of KYC), not account_access. account_access is strictly login / 2FA / lockout /
+  password-reset mechanics.
+- Questions about how the exchange or its business model works — including how Novig
+  makes money — are trading_mechanics (the exchange model). Use `other` only when
+  nothing genuinely fits.
+- Eligibility questions about who may legally use the platform (age, jurisdiction) are
+  legal_regulatory, even when framed as a signup or account question.
+
+Urgency calibration:
+- A user mildly blocked on a routine self-service flow (a password-reset email that
+  is not arriving, an address update) is medium — high requires money in motion,
+  inability to trade, or material financial impact.
+- Routine informational requests are low even when they mention taxes or cards:
+  finding a tax export is low; a question about a $1 card-verification charge is low.
+- When torn between two adjacent levels and no money is at risk, choose the lower.
+"""
+
 _SOFT_BIAS_WORDING = {
     "strict": """\
 Soft rules 5-7: if one applies, set the matching signal flag (disputes_novig_fact /
@@ -170,10 +195,12 @@ def build_prefix(variant_name: str = None) -> str:
     """The stable, cacheable prompt prefix — byte-identical across all tickets."""
     variant = config.PROMPT_VARIANTS[variant_name or config.ACTIVE_VARIANT]
     exemplars = "\n\n---\n\n".join(_render_exemplar(tid) for tid in variant["exemplar_ids"])
+    sharpened = _GUIDANCE_SHARPENED if variant.get("guidance") == "sharpened" else ""
     return (
         f"{_ROLE}\n"
         f"{_taxonomy_text()}\n\n"
         f"{_GUIDANCE}\n"
+        f"{sharpened}"
         f"{_SOFT_BIAS_WORDING[variant['soft_bias']]}\n"
         f"## Worked examples\n\n{exemplars}\n"
     )

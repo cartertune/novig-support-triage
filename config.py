@@ -54,5 +54,9 @@ EXEMPLAR_IDS: tuple[str, ...] = (
 # never code forks. The graded final run uses the frozen winning variant on MODEL_ID.
 PROMPT_VARIANTS: dict[str, dict] = {
     "v1": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None),
+    # E1: error-analysis revision — sharpened category tie-breaks + urgency anchors
+    # targeting v1's observed failure buckets (3 category misses, 4 urgency ±1).
+    "v2": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None,
+               guidance="sharpened"),
 }
 ACTIVE_VARIANT = "v1"
