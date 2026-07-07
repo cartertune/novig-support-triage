@@ -12,7 +12,7 @@ decision function that produces `predictions.jsonl`. The gate — not the model 
 
 ## Commands
 
-- `make test` — full suite, no API key needed (162-ish tests; live smokes auto-skip)
+- `make test` — full suite, no API key needed (150 tests; the 2 live smokes auto-skip)
 - `make eval` — train-set report: tiered metrics, safety first (live API)
 - `make predict-eval-set` — the graded run: writes `predictions.jsonl` (15 lines) and
   `run_metadata.json` at the repo root
