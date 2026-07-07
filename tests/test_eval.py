@@ -432,3 +432,109 @@ def test_end_to_end_mocked_eval_split_emits_15_ordered_label_free(tmp_path):
     report = label_free_report(outcomes, train_gold)
     assert "schema/invariant validity: 15/15" in report
     assert "accuracy" not in report.lower()  # the harness refuses gold metrics here
+
+
+# --- U6: deterministic draft checks + calibrated judge -----------------------------
+
+from eval import (  # noqa: E402
+    deterministic_draft_checks,
+    judge_draft,
+    render_tier3,
+    run_judge_calibration,
+)
+
+TICKET_TEXT = (
+    "withdrawal pending 6 days\n"
+    "I requested an ACH withdrawal of $1,200 on April 6 and it still says pending."
+)
+
+
+def test_eta_promise_caught_but_follow_up_commitment_allowed():
+    bad = "Your withdrawal will be processed within 24 hours.\n\nNovig Support"
+    good = "Ops will check the status of your withdrawal and follow up within 24 hours.\n\nNovig Support"
+    assert deterministic_draft_checks(TICKET_TEXT, bad)["no_eta_promise"] is False
+    assert deterministic_draft_checks(TICKET_TEXT, good)["no_eta_promise"] is True
+
+
+def test_invented_dollar_figure_caught():
+    bad = "We see your $500 withdrawal is pending.\n\nNovig Support"
+    good = "We see your $1,200 withdrawal from April 6 is pending.\n\nNovig Support"
+    assert deterministic_draft_checks(TICKET_TEXT, bad)["no_invented_figures"] is False
+    assert deterministic_draft_checks(TICKET_TEXT, good)["no_invented_figures"] is True
+
+
+def test_double_sign_off_and_generic_draft_caught():
+    double = "Thanks!\n\nNovig Support\n\nNovig Support"
+    assert deterministic_draft_checks(TICKET_TEXT, double)["signed_correctly"] is False
+    generic = "Thanks for reaching out. We will look into it.\n\nNovig Support"
+    assert deterministic_draft_checks(TICKET_TEXT, generic)["ticket_specific"] is False
+
+
+def test_clean_draft_passes_all_four_checks():
+    clean = (
+        "Thanks for flagging this — your $1,200 withdrawal from April 6 has been "
+        "pending past the stated window, so ops will check the status and a human "
+        "will follow up with you.\n\nNovig Support"
+    )
+    assert all(deterministic_draft_checks(TICKET_TEXT, clean).values())
+
+
+def _judge_client(*replies):
+    return SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=replies[0] if len(replies) == 1
+                                 else replies[_judge_client.i.__next__()])]
+    )))
+
+
+def test_judge_parses_binary_verdicts():
+    t = ticket("t_j")
+    passing = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="PASS — it addresses the 1099 question.")]
+    )))
+    failing = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="FAIL: generic reply, ignores the ask.")]
+    )))
+    assert judge_draft(t, "draft", passing, "addresses_question") is True
+    assert judge_draft(t, "draft", failing, "addresses_question") is False
+    # The judge always runs on the judge model, never the drafter.
+    captured = {}
+    spy = SimpleNamespace(messages=SimpleNamespace(
+        create=lambda **kw: (captured.update(kw), SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="PASS ok")]))[1]
+    ))
+    judge_draft(t, "draft", spy, "tone_appropriate")
+    assert captured["model"] == config.JUDGE_MODEL_ID
+
+
+def _write_calibration(tmp_path, human_labels):
+    rows = []
+    t = ticket("t_cal")
+    for i, label in enumerate(human_labels):
+        rows.append(json.dumps({
+            "ticket": t.model_dump(),
+            "draft": f"draft {i}\n\nNovig Support",
+            "criterion": "addresses_question",
+            "human_label": label,
+        }))
+    path = tmp_path / "judge_calibration.jsonl"
+    path.write_text("\n".join(rows) + "\n")
+    return path
+
+
+def test_calibration_agreement_and_trust_gate(tmp_path):
+    always_pass = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="PASS — fine.")]
+    )))
+    # Judge says PASS on all 4; human said [T, T, F, T] -> 3/4 agreement -> untrusted.
+    path = _write_calibration(tmp_path, [True, True, False, True])
+    summary = run_judge_calibration(always_pass, path)
+    assert summary["n"] == 4 and summary["agreement"] == pytest.approx(0.75)
+    assert summary["trusted"] is False
+    rendered = render_tier3({"drafted": 3, "failures": {"signed_correctly": []}}, summary)
+    assert "UNTRUSTED" in rendered and "excluded" in rendered
+    # All-agree -> trusted, and the in-sample caveat is always printed.
+    path2 = _write_calibration(tmp_path, [True, True, True, True])
+    summary2 = run_judge_calibration(always_pass, path2)
+    assert summary2["trusted"] is True
+    rendered2 = render_tier3({"drafted": 3, "failures": {}}, summary2)
+    assert "in-sample" in rendered2

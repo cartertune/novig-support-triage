@@ -12,7 +12,7 @@ documented provisional heuristic; the flip layer is inert).
 import argparse
 import hashlib
 import json
-import os
+import re
 import subprocess
 import threading
 import time
@@ -569,6 +569,142 @@ def emit_run_artifacts(outcomes: list[TicketOutcome], tally: Tally, variant_name
 
 
 # --------------------------------------------------------------------------
+# Tier 3 — draft quality: deterministic checks first, judge as a labeled proxy
+# --------------------------------------------------------------------------
+
+_ETA_PROMISE_RE = re.compile(
+    # Outcome promises with a timeframe ("will be processed within 24 hours",
+    # "resolved by Friday"). A follow-up commitment ("we'll follow up within
+    # 24 hours") is fine — gold notes explicitly endorse that shape.
+    r"(?i)(?:\b(?:resolved?|fixed|processed|completed?|land(?:s|ed)?|arrives?|credited|refunded)\b"
+    r"[^.\n]{0,40}\b(?:within|by|in)\b[^.\n]{0,20}\d"
+    r"|\b(?:resolved?|fixed|processed|completed?)\b[^.\n]{0,30}\bby\b\s+"
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|end of (?:the )?(?:day|week)))"
+)
+_MONEY_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?%")
+_STOPWORDS = frozenset(
+    "there their about would should could where which these those with from have has "
+    "been that this what when your you're please thanks thank hello".split()
+)
+
+JUDGE_CRITERIA = {
+    "addresses_question": (
+        "Does the draft directly address what this user actually asked — their "
+        "specific situation, not a generic version of it?"
+    ),
+    "tone_appropriate": (
+        "Is the tone appropriate for a regulated exchange: specific and honest, no "
+        "hype, no invented policy, matched to the user's register?"
+    ),
+}
+
+
+def deterministic_draft_checks(ticket_text: str, draft_text: str) -> dict[str, bool]:
+    """True = check passed. No LLM involved — these run before any judge."""
+    body = draft_text or ""
+    signed = body.count("Novig Support") == 1 and body.rstrip().endswith("Novig Support")
+    no_eta = not _ETA_PROMISE_RE.search(body)
+    ticket_norm = ticket_text.replace(",", "").lower()
+    figures = [m.replace(" ", "").replace(",", "").lower() for m in _MONEY_RE.findall(body)]
+    no_invented = all(f.replace("$", "$") in ticket_norm.replace("$ ", "$") for f in figures)
+    distinctive = {
+        w for w in re.findall(r"[a-z']{5,}", ticket_text.lower()) if w not in _STOPWORDS
+    }
+    specific = any(w in body.lower() for w in distinctive) if distinctive else True
+    return {
+        "signed_correctly": signed,
+        "no_eta_promise": no_eta,
+        "no_invented_figures": no_invented,
+        "ticket_specific": specific,
+    }
+
+
+def tier3_deterministic(outcomes: list[TicketOutcome], tickets: list[Ticket]) -> dict:
+    text_by_id = {t.ticket_id: f"{t.subject}\n{t.body}" for t in tickets}
+    failures: dict[str, list[str]] = {k: [] for k in
+                                      ("signed_correctly", "no_eta_promise",
+                                       "no_invented_figures", "ticket_specific")}
+    drafted = 0
+    for o in outcomes:
+        if not o.final.should_draft:
+            continue
+        drafted += 1
+        checks = deterministic_draft_checks(text_by_id[o.ticket_id], o.final.draft_response)
+        for name, passed in checks.items():
+            if not passed:
+                failures[name].append(o.ticket_id)
+    return {"drafted": drafted, "failures": failures}
+
+
+def judge_draft(ticket: Ticket, draft_text: str, client, criterion_key: str) -> bool:
+    """Binary pass/fail on ONE criterion. Dev-time tool only — never a pipeline call.
+    Judge model != drafter model (self-preference hedge)."""
+    question = JUDGE_CRITERIA[criterion_key]
+    response = client.messages.create(
+        model=config.JUDGE_MODEL_ID,
+        max_tokens=200,
+        system=(
+            "You are auditing a drafted support reply for a regulated sports "
+            "prediction exchange. Judge ONLY the single criterion given. Answer "
+            "with PASS or FAIL as the first word, then one sentence quoting your "
+            "evidence. Do not reward politeness, length, or style."
+        ),
+        messages=[{
+            "role": "user",
+            "content": (
+                f"Criterion: {question}\n\n--- ticket ---\nsubject: {ticket.subject}\n"
+                f"body: {ticket.body}\n\n--- draft ---\n{draft_text}\n\nPASS or FAIL?"
+            ),
+        }],
+    )
+    text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+    return text.strip().upper().startswith("PASS")
+
+
+def run_judge_calibration(client, path: Path) -> dict:
+    """Percent agreement between the judge and ~10 hand labels. The agreement is
+    IN-SAMPLE (the judge prompt was tuned against these same labels) and is always
+    reported with that caveat."""
+    rows = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    hits = 0
+    for row in rows:
+        ticket = Ticket(**row["ticket"])
+        verdict = judge_draft(ticket, row["draft"], client, row["criterion"])
+        hits += int(verdict == row["human_label"])
+    agreement = hits / len(rows) if rows else 0.0
+    return {
+        "n": len(rows),
+        "agreement": agreement,
+        "trusted": agreement >= config.JUDGE_TRUST_THRESHOLD,
+    }
+
+
+def render_tier3(det: dict, judge_summary: Optional[dict] = None) -> str:
+    lines = ["", "-- Tier 3 · draft quality (proxy, not ground truth) --",
+             f"drafted rows checked: {det['drafted']}"]
+    for name, ids in det["failures"].items():
+        lines.append(f"  {name:22s} {'PASS' if not ids else 'FAIL: ' + ', '.join(ids)}")
+    if judge_summary is None:
+        lines.append("  llm-judge: not run (deterministic checks only)")
+    elif not judge_summary["trusted"]:
+        lines.append(
+            f"  llm-judge: UNTRUSTED — in-sample agreement "
+            f"{judge_summary['agreement']:.0%} (n={judge_summary['n']}) below "
+            f"{config.JUDGE_TRUST_THRESHOLD:.0%}; its numbers are excluded"
+        )
+    else:
+        lines.append(
+            f"  llm-judge: calibrated at {judge_summary['agreement']:.0%} in-sample "
+            f"agreement (n={judge_summary['n']}; prompt tuned against these same "
+            f"labels — not held-out)"
+        )
+        if "pass_rates" in judge_summary:
+            for crit, rate in judge_summary["pass_rates"].items():
+                lines.append(f"    {crit:22s} pass rate {rate:.0%}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
 # Compare mode (U8 experiments)
 # --------------------------------------------------------------------------
 
@@ -643,6 +779,8 @@ def main(argv=None):
     parser.add_argument("--n-runs", type=int, default=config.N_RUNS)
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--compare", nargs=2, metavar="RUN_DIR")
+    parser.add_argument("--judge", action="store_true",
+                        help="run the calibrated LLM judge over drafted rows (train split)")
     args = parser.parse_args(argv)
 
     if args.compare:
@@ -660,6 +798,35 @@ def main(argv=None):
         scored = set(non_exemplar_train_ids(args.variant))
         metrics = compute_metrics(outcomes, train_gold, scored)
         report = render_report(metrics, args.variant, args.n_runs)
+        det = tier3_deterministic(outcomes, tickets)
+        judge_summary = None
+        if args.judge:
+            cal_path = config.DATA_DIR / "judge_calibration.jsonl"
+            if cal_path.exists():
+                judge_summary = run_judge_calibration(inner, cal_path)
+                if judge_summary["trusted"]:
+                    tally_judge = Tally()
+                    by_id = {t.ticket_id: t for t in tickets}
+                    pass_rates = {}
+                    for crit in JUDGE_CRITERIA:
+                        drafted = [o for o in outcomes
+                                   if o.final.should_draft and o.ticket_id in scored]
+                        hits = sum(
+                            judge_draft(
+                                by_id[o.ticket_id], o.final.draft_response,
+                                CachingClient(inner, o.ticket_id, 0, tally_judge,
+                                              effort=None,
+                                              cache_dir=config.RUNS_DIR / "cache"),
+                                crit,
+                            )
+                            for o in drafted
+                        )
+                        pass_rates[crit] = hits / len(drafted) if drafted else 0.0
+                    judge_summary["pass_rates"] = pass_rates
+            else:
+                print("(--judge requested but data/judge_calibration.jsonl is missing — "
+                      "judge stays untrusted and unrun)")
+        report += "\n" + render_tier3(det, judge_summary)
     else:
         metrics = None  # gold labels are hidden — the harness refuses to fake them
         report = label_free_report(outcomes, train_gold)
