@@ -27,27 +27,32 @@ estimate rather than a calibrated probability of correctness. Hard-rule declines
 1.0, drafts get the cross-run agreement fraction, soft-rule declines are capped at
 0.5, and errors get 0.0.
 
+Every prompt change went through a one-variable-at-a-time experiment ladder (E1–E5,
+`docs/EXPERIMENTS.md`), all variants measured by the same harness under a safety
+veto: any variant that false-drafts a sensitive ticket loses regardless of accuracy.
+The winning variant (v2) was frozen before the graded run.
+
 ## What the evals showed
 
 Gold-scored numbers come from the 23 train tickets outside the frozen few-shot set
 (eval labels are hidden), and I iterated against them, so they overstate what the
-hidden set will show. The headline: 0 sensitive false-drafts out
-of the 7 gold no-draft tickets in the scored slice, with the 8 hard-rule tickets also
-covered by API-free gate unit tests. The ninth gold decline (t_train_029) is a
-few-shot exemplar and has no uncontaminated measurement. Escalate recall was 6/6,
-over-refusal 0%, and no urgency prediction landed below its gold value. One
-error-analysis pass (read every failing ticket, then add category tie-breaks and
-urgency anchors to the prompt) moved category accuracy from 20/23 to 23/23 and
-urgency from 19/23 to 23/23 with safety unchanged. A clean sheet on 23
-tuned-against tickets demonstrates the mechanism working; it does not prove safety.
-Five stability runs produced zero decision flips, so the model is near-deterministic
-on this task. A calibrated judge (Sonnet, 10/10 agreement with my 10 hand labels,
-measured in-sample) passed 88% of drafts on relevance and 81% on tone. The final eval
-run produced 15/15 schema-valid rows with 7 declines, each one hand-audited, and zero
-error fallbacks. An always-draft baseline scores 70% on the draft decision while
-false-drafting all 7 sensitive tickets; accuracy alone is the wrong headline. Costs
-ran about $0.27 per full train pass, $1.10 for the graded run, and roughly $4 of
-development spend total.
+hidden set will show. A clean sheet on 23 tuned-against tickets demonstrates the
+mechanism working; it does not prove safety.
+
+| Metric | Result | Notes |
+|---|---|---|
+| Sensitive false-drafts | 0/7 | 8 hard-rule tickets also covered by API-free gate unit tests; 9th gold decline (t_train_029) is an exemplar, no clean measurement |
+| Escalate recall | 6/6 | |
+| Over-refusal | 0% | no gold-draftable ticket declined |
+| Category accuracy | 20/23 → 23/23 | one error-analysis pass (E1): tie-breaks + urgency anchors |
+| Urgency accuracy | 19/23 → 23/23 | no prediction below its gold value |
+| Stability (5 runs × 30 tickets) | 0 decision flips | model is near-deterministic on this task |
+| Judge pass rate | 88% relevance, 81% tone | Sonnet judge, 10/10 in-sample agreement with hand labels |
+| Final eval run | 15/15 schema-valid | 7 declines, each hand-audited; 0 error fallbacks |
+| Cost | ~$0.27 / train pass | $1.10 graded run, ~$4 total dev spend |
+
+An always-draft baseline scores 70% on the draft decision while false-drafting all 7
+sensitive tickets; accuracy alone is the wrong headline.
 
 ## Where it fails and why
 
@@ -69,9 +74,19 @@ development spend total.
 
 ## What I'd build next
 
-More labels first, using active learning on model-human disagreements. Then a real
-review queue that consumes the `needs_review` list from run metadata, and held-out
-judge calibration once the label count supports it. Two next steps already carry
-measurements: the Sonnet classify swap regressed accuracy and reliability (E4), so
-the cheap-classify split stays shelved, and low-effort classification matched full
-accuracy (E5), making it the first cost lever at scale. Nothing was cut from the plan.
+In production the highest-leverage work is data, not architecture. The system is
+deliberately defer-biased — close to no-draft by default — because 23 clean labels
+can't justify anything looser. Every human resolution of a declined or escalated
+ticket is a free gold label, so I'd build an observability suite that logs model
+decision against human outcome and grows the eval set continuously from real user
+interactions: active-learning sampling on disagreements, a review queue consuming the
+`needs_review` list from run metadata, and held-out judge calibration once labels
+support it. As that set grows, the draft gate can be loosened class by class, and the
+two under-developed confidence signals — urgency confidence and draft/no-draft
+confidence — can be calibrated against real outcomes instead of cross-run agreement.
+The pipeline itself needs design work too: which tickets get sampled for review, at
+what rate per category, and flags that allow continual prompt and rule tweaks without
+a full re-eval. Two steps already carry measurements: the Sonnet classify swap
+regressed accuracy and reliability (E4), so the cheap-classify split stays shelved,
+and low-effort classification matched full accuracy (E5), the first cost lever at
+scale.
