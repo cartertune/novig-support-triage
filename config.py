@@ -73,4 +73,6 @@ PROMPT_VARIANTS: dict[str, dict] = {
     "e5-effort-low": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID,
                           effort="low", guidance="sharpened"),
 }
-ACTIVE_VARIANT = "v1"
+# Frozen 2026-07-07 after the U8 ladder: v2 won E1 (+3 category, +4 urgency on the
+# intersection, safety veto clear); E2/E3/E5 were within noise; E4 regressed.
+ACTIVE_VARIANT = "v2"

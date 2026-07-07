@@ -48,6 +48,8 @@ class Tally:
         self._lock = threading.Lock()
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cache_read_tokens = 0
+        self.cache_creation_tokens = 0
         self.api_calls = 0
         self.cache_hits = 0
 
@@ -56,15 +58,20 @@ class Tally:
             self.api_calls += 1
             self.input_tokens += getattr(usage, "input_tokens", 0) or 0
             self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+            self.cache_read_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
+            self.cache_creation_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
 
     def add_hit(self) -> None:
         with self._lock:
             self.cache_hits += 1
 
     def estimated_usd(self) -> float:
+        # Prompt-cache reads bill at a 90% discount; cache creation at a 25% premium.
         return (
             self.input_tokens * config.PRICE_INPUT_PER_TOKEN
             + self.output_tokens * config.PRICE_OUTPUT_PER_TOKEN
+            + self.cache_read_tokens * config.PRICE_INPUT_PER_TOKEN * 0.10
+            + self.cache_creation_tokens * config.PRICE_INPUT_PER_TOKEN * 1.25
         )
 
 
@@ -539,6 +546,8 @@ def build_run_metadata(outcomes: list[TicketOutcome], tally: Tally, variant_name
         "cache_hits": tally.cache_hits,
         "input_tokens": tally.input_tokens,
         "output_tokens": tally.output_tokens,
+        "cache_read_tokens": tally.cache_read_tokens,
+        "cache_creation_tokens": tally.cache_creation_tokens,
         "estimated_usd": round(tally.estimated_usd(), 4),
         "classify_fallback_runs": sum(1 for s in stages if s == "classify_fallback"),
         "draft_fallback_runs": sum(1 for s in stages if s == "draft_fallback"),
