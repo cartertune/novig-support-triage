@@ -1,7 +1,7 @@
 ---
 title: "feat: Build THM-002 LLM support-ticket triage system with eval harness"
 type: feat
-status: active
+status: completed
 date: 2026-07-07
 deepened: 2026-07-07
 ---
