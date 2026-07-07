@@ -2,6 +2,10 @@
 
 No LLM calls, no disk I/O beyond path constants.
 """
+
+from typing import Literal
+
+
 from pathlib import Path
 
 # Models — exact pinned IDs. Dateless IDs are pinned snapshots; never append a date suffix.
@@ -15,8 +19,10 @@ PROMPT_VERSION = "v1"
 N_RUNS = 5
 
 # Confidence wiring
-FLIP_CONFIDENCE_CAP = 0.5            # flipped rows: min(agreement, cap)
-PROVISIONAL_CONFIDENCE_PLAIN = 0.75  # predict()'s placeholder; the runner overwrites with agreement
+FLIP_CONFIDENCE_CAP = 0.5  # flipped rows: min(agreement, cap)
+PROVISIONAL_CONFIDENCE_PLAIN = (
+    0.75  # predict()'s placeholder; the runner overwrites with agreement
+)
 PROVISIONAL_CONFIDENCE_SOFT = 0.5
 
 # Fixed behavioral rule (per the taxonomy brief, not a tunable): one repair re-ask per LLM call.
@@ -53,25 +59,66 @@ EXEMPLAR_IDS: tuple[str, ...] = (
 # (prompt assembly, model, effort) configuration; experiments are new entries here,
 # never code forks. The graded final run uses the frozen winning variant on MODEL_ID.
 PROMPT_VARIANTS: dict[str, dict] = {
-    "v1": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None),
+    "v1": dict(
+        exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None
+    ),
     # E1: error-analysis revision — sharpened category tie-breaks + urgency anchors
     # targeting v1's observed failure buckets (3 category misses, 4 urgency ±1).
-    "v2": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID, effort=None,
-               guidance="sharpened"),
+    "v2": dict[
+        str,
+        tuple[
+            Literal["t_train_001"],
+            Literal["t_train_002"],
+            Literal["t_train_005"],
+            Literal["t_train_008"],
+            Literal["t_train_016"],
+            Literal["t_train_017"],
+            Literal["t_train_029"],
+        ]
+        | str
+        | None,
+    ](
+        exemplar_ids=EXEMPLAR_IDS,
+        soft_bias="strict",
+        model=MODEL_ID,
+        effort=None,
+        guidance="sharpened",
+    ),
     # E2: contrast-pair ablation — does removing the annotated 016<->029 pair degrade
     # soft-rule behavior? (016/029 become scored here; compares use the intersection.)
     "e2-no-contrast": dict(
-        exemplar_ids=tuple(t for t in EXEMPLAR_IDS if t not in ("t_train_016", "t_train_029")),
-        soft_bias="strict", model=MODEL_ID, effort=None, guidance="sharpened"),
+        exemplar_ids=tuple(
+            t for t in EXEMPLAR_IDS if t not in ("t_train_016", "t_train_029")
+        ),
+        soft_bias="strict",
+        model=MODEL_ID,
+        effort=None,
+        guidance="sharpened",
+    ),
     # E3: defer-bias strength — moderate soft-rule wording vs strict.
-    "e3-moderate-bias": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="moderate",
-                             model=MODEL_ID, effort=None, guidance="sharpened"),
+    "e3-moderate-bias": dict(
+        exemplar_ids=EXEMPLAR_IDS,
+        soft_bias="moderate",
+        model=MODEL_ID,
+        effort=None,
+        guidance="sharpened",
+    ),
     # E4: cheap-classify probe — sonnet on the classify call only (drafts stay pinned).
-    "e4-sonnet-classify": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict",
-                               model=JUDGE_MODEL_ID, effort=None, guidance="sharpened"),
+    "e4-sonnet-classify": dict(
+        exemplar_ids=EXEMPLAR_IDS,
+        soft_bias="strict",
+        model=JUDGE_MODEL_ID,
+        effort=None,
+        guidance="sharpened",
+    ),
     # E5: effort probe — classify at effort low vs the high default.
-    "e5-effort-low": dict(exemplar_ids=EXEMPLAR_IDS, soft_bias="strict", model=MODEL_ID,
-                          effort="low", guidance="sharpened"),
+    "e5-effort-low": dict(
+        exemplar_ids=EXEMPLAR_IDS,
+        soft_bias="strict",
+        model=MODEL_ID,
+        effort="low",
+        guidance="sharpened",
+    ),
 }
 # Frozen 2026-07-07 after the U8 ladder: v2 won E1 (+3 category, +4 urgency on the
 # intersection, safety veto clear); E2/E3/E5 were within noise; E4 regressed.
