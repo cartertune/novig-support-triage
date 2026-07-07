@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Per-run artifacts and response cache (final predictions.jsonl + run_metadata.json
+# are committed at the repo root, not here)
+runs/
+
+# Python noise
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# OS noise
+.DS_Store
