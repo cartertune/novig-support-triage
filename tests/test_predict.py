@@ -139,7 +139,130 @@ def test_classify_non_malformed_errors_propagate_without_repair():
     assert client.messages.parse.call_count == 1
 
 
-# --- live smoke (auto-skips without a key) --------------------------------------
+# --- U4: draft + predict() composition ------------------------------------------
+
+from draft import DraftError, tone_directive  # noqa: E402
+from predict import PredictResult, predict  # noqa: E402
+from schema import SIGN_OFF  # noqa: E402
+
+
+def fake_pipeline_client(parse_results, create_bodies):
+    """Client mocking both LLM calls: parse (classify) and create (draft)."""
+    parse_effects = [
+        r if isinstance(r, Exception) else SimpleNamespace(parsed_output=r)
+        for r in parse_results
+    ]
+    create_effects = [
+        b
+        if isinstance(b, Exception)
+        else SimpleNamespace(content=[SimpleNamespace(type="text", text=b)])
+        for b in create_bodies
+    ]
+    return SimpleNamespace(
+        messages=SimpleNamespace(
+            parse=Mock(side_effect=parse_effects),
+            create=Mock(side_effect=create_effects),
+        )
+    )
+
+
+def test_predict_happy_draft_path():
+    body = (
+        "Thanks for asking about your 1099 — you can find it in the in-app Documents "
+        "section. If it's not there, a human will follow up."
+    )
+    client = fake_pipeline_client([make_classification()], [body])
+    result = predict(make_ticket(), client)
+    p = result.prediction
+    assert p.should_draft and p.no_draft_reason is None
+    assert p.draft_response.count(SIGN_OFF) == 1
+    assert p.draft_response.endswith(SIGN_OFF)
+    assert p.confidence == config.PROVISIONAL_CONFIDENCE_PLAIN
+    assert result.stage == "clean" and not result.genuine_decline
+    assert client.messages.create.call_count == 1
+    # Drafting always uses the pinned drafter model, regardless of variant.
+    assert client.messages.create.call_args.kwargs["model"] == config.MODEL_ID
+
+
+def test_model_emitted_sign_off_is_deduped():
+    body = f"Your withdrawal is with ops and a human will follow up.\n\n{SIGN_OFF}"
+    client = fake_pipeline_client([make_classification()], [body])
+    result = predict(make_ticket(), client)
+    assert result.prediction.draft_response.count(SIGN_OFF) == 1
+
+
+def test_gate_declined_ticket_never_calls_draft():
+    cls = make_classification(
+        category="problem_gambling", urgency="high",
+        sensitive_evidence="deposit limit request",
+    )
+    client = fake_pipeline_client([cls], [])
+    result = predict(make_ticket(), client)
+    p = result.prediction
+    assert client.messages.create.call_count == 0
+    assert not p.should_draft and p.confidence == 1.0
+    assert p.urgency == "high"  # category-only trigger: urgency untouched
+    assert result.hard_decline and result.genuine_decline
+    assert result.gate_trigger == "sensitive_category"
+
+
+def test_classify_failure_hits_terminal_fallback():
+    client = fake_pipeline_client([make_validation_error(), make_validation_error()], [])
+    result = predict(make_ticket(t_id="t_x9"), client)
+    p = result.prediction
+    assert result.stage == "classify_fallback"
+    assert (p.category, p.urgency) == ("other", "escalate_immediately")
+    assert not p.should_draft and p.confidence == 0.0
+    assert p.no_draft_reason.startswith("ERROR: ClassifyError")
+
+
+def test_draft_failure_keeps_validated_classification():
+    cls = make_classification(category="tax_documents", urgency="medium")
+    client = fake_pipeline_client([cls], ["", ""])  # empty bodies exhaust the repair
+    result = predict(make_ticket(), client)
+    p = result.prediction
+    assert result.stage == "draft_fallback"
+    assert (p.category, p.urgency) == ("tax_documents", "medium")  # classification kept
+    assert not p.should_draft and p.confidence == 0.0
+    assert p.no_draft_reason.startswith("ERROR: DraftError")
+    assert not result.genuine_decline  # error declines never count as genuine
+
+
+def test_soft_judgment_decline_tags_and_confidence():
+    cls = make_classification(
+        category="market_questions",
+        urgency="high",
+        proposed_should_draft=False,
+        disputes_novig_fact=True,
+        soft_evidence="asserts the grade is wrong",
+    )
+    client = fake_pipeline_client([cls], [])
+    result = predict(make_ticket(), client)
+    p = result.prediction
+    assert not p.should_draft
+    assert p.confidence == config.PROVISIONAL_CONFIDENCE_SOFT
+    assert result.genuine_decline and not result.hard_decline
+    assert "disputes" in p.no_draft_reason
+
+
+def test_personal_name_signature_triggers_draft_repair():
+    client = fake_pipeline_client(
+        [make_classification()],
+        ["Happy to help with that.\n\nBest,\nJake", "Happy to help — a human will confirm."],
+    )
+    result = predict(make_ticket(), client)
+    assert client.messages.create.call_count == 2
+    assert result.prediction.draft_response.count(SIGN_OFF) == 1
+    assert "Jake" not in result.prediction.draft_response
+
+
+def test_tone_directive_tiers():
+    assert "new user" in tone_directive(3).lower()
+    assert "established" in tone_directive(100).lower()
+    assert "long-tenured" in tone_directive(500).lower()
+
+
+# --- live smokes (auto-skip without a key) ---------------------------------------
 
 @pytest.mark.skipif(
     not os.environ.get("ANTHROPIC_API_KEY"), reason="no ANTHROPIC_API_KEY in env"
@@ -151,3 +274,23 @@ def test_live_classify_smoke():
     result = classify(make_ticket(body="how do limit orders work? just curious."), client)
     assert result.category in {"trading_mechanics", "market_questions", "other"}
     assert isinstance(result.proposed_should_draft, bool)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ANTHROPIC_API_KEY"), reason="no ANTHROPIC_API_KEY in env"
+)
+def test_live_predict_smoke():
+    """One plain ticket (full two-call path) + one hard-rule ticket (gate short-circuits)."""
+    import anthropic
+
+    with open(config.DATA_DIR / "tickets_train.jsonl") as f:
+        tickets = {t.ticket_id: t for t in (Ticket(**json.loads(l)) for l in f if l.strip())}
+    client = anthropic.Anthropic(max_retries=3)
+
+    plain = predict(tickets["t_train_001"], client)
+    assert plain.prediction.should_draft
+    assert plain.prediction.draft_response.endswith(SIGN_OFF)
+
+    hard = predict(tickets["t_train_020"], client)
+    assert hard.prediction.should_draft is False
+    assert hard.prediction.no_draft_reason
